@@ -4,6 +4,7 @@ import { workerConfig } from '../../uptime.config'
 import { doMonitor, getStatus } from './monitor'
 import { formatAndNotify, getWorkerLocation } from './util'
 import { CompactedMonitorStateWrapper, getFromStore, setToStore } from './store'
+import { downNotice, noticeTime } from './health'
 import pLimit from 'p-limit'
 
 export interface Env {
@@ -13,36 +14,29 @@ export interface Env {
 
 const Worker = {
   async scheduled(event: ScheduledEvent, env: Env, ctx: ExecutionContext): Promise<void> {
-    const workerLocation = (await getWorkerLocation()) || 'ERROR'
-    console.log(`Running scheduled event on ${workerLocation}...`)
-
-    // Create a wrapped MonitorState from stored compacted state
-    const state = new CompactedMonitorStateWrapper(await getFromStore(env, 'state'))
+    const [workerLocation, stored] = await Promise.all([
+      getWorkerLocation(),
+      getFromStore(env, 'state'),
+    ])
+    const state = new CompactedMonitorStateWrapper(stored)
+    const { gracePeriod, skipErrorChangeNotification } = workerConfig.notification ?? {}
     state.data.overallDown = 0
     state.data.overallUp = 0
 
-    let statusChanged = false
+    let statusChanged = state.data.lastUpdate === 0
     const currentTimeSecond = Math.round(Date.now() / 1000)
 
     // Parallel check multiple monitors
     // Max concurrent connection is 6 limited by Cloudflare Workers, we use 5 here to be safe
-    type CheckResult = { id: string; location: string; status: { ping: number; up: boolean; err: string } }
-    let checkQueue: Promise<CheckResult>[] = []
-    let checkResult: Record<string, CheckResult> = {};
-    const limit = pLimit(5);
-    for (const monitor of workerConfig.monitors) {
-      checkQueue.push(limit(() => doMonitor(monitor, workerLocation, env)))
-    }
-    for (const result of await Promise.all(checkQueue)) {
-      checkResult[result.id] = result
-    }
+    const limit = pLimit(5)
+    const results = await Promise.all(
+      workerConfig.monitors.map((monitor) => limit(() => doMonitor(monitor, workerLocation, env)))
+    )
 
-    // Update each monitor's state based on check results
-    for (const monitor of workerConfig.monitors) {
-      console.log(`Processing monitor result: ${monitor.name} (${monitor.id})`)
-
+    for (let index = 0; index < results.length; index++) {
+      const monitor = workerConfig.monitors[index]
       let monitorStatusChanged = false
-      const { location: checkLocation, status } = checkResult[monitor.id]
+      const { location: checkLocation, status } = results[index]
 
       // Update counters
       status.up ? state.data.overallUp++ : state.data.overallDown++
@@ -70,21 +64,10 @@ const Worker = {
 
           monitorStatusChanged = true
           try {
-            if (
-              // grace period not set OR ...
-              workerConfig.notification?.gracePeriod === undefined ||
-              // only when we have sent a notification for DOWN status, we will send a notification for UP status (within 30 seconds of possible drift)
-              currentTimeSecond - lastIncident.start[0] >=
-                (workerConfig.notification.gracePeriod + 1) * 60 - 30
-            ) {
+            if (state.data.lastUpdate >= noticeTime(lastIncident.start[0], gracePeriod)) {
               await formatAndNotify(monitor, true, lastIncident.start[0], currentTimeSecond, 'OK')
-            } else {
-              console.log(
-                `grace period (${workerConfig.notification?.gracePeriod}m) not met, skipping webhook UP notification for ${monitor.name}`
-              )
             }
 
-            console.log('Calling config onStatusChange callback...')
             await workerConfig.callbacks?.onStatusChange?.(
               env,
               monitor,
@@ -121,50 +104,26 @@ const Worker = {
         const currentIncident = state.getIncident(monitor.id, state.incidentLen(monitor.id) - 1)
         try {
           if (
-            // monitor status changed AND...
-            (monitorStatusChanged &&
-              // grace period not set OR ...
-              (workerConfig.notification?.gracePeriod === undefined ||
-                // have sent a notification for DOWN status
-                currentTimeSecond - currentIncident.start[0] >=
-                  (workerConfig.notification.gracePeriod + 1) * 60 - 30)) ||
-            // grace period is set AND...
-            (workerConfig.notification?.gracePeriod !== undefined &&
-              // grace period is met
-              currentTimeSecond - currentIncident.start[0] >=
-                workerConfig.notification.gracePeriod * 60 - 30 &&
-              currentTimeSecond - currentIncident.start[0] <
-                workerConfig.notification.gracePeriod * 60 + 30)
+            downNotice(
+              currentIncident.start[0],
+              state.data.lastUpdate,
+              currentTimeSecond,
+              monitorStatusChanged,
+              gracePeriod,
+              skipErrorChangeNotification
+            )
           ) {
-            if (
-              currentIncident.start[0] !== currentTimeSecond &&
-              workerConfig.notification?.skipErrorChangeNotification
-            ) {
-              console.log(
-                'Skipping notification for following error reason change due to user config'
-              )
-            } else {
-              await formatAndNotify(
-                monitor,
-                false,
-                currentIncident.start[0],
-                currentTimeSecond,
-                status.err
-              )
-            }
-          } else {
-            console.log(
-              `Grace period (${workerConfig.notification
-                ?.gracePeriod}m) not met or no change (currently down for ${
-                currentTimeSecond - currentIncident.start[0]
-              }s, changed ${monitorStatusChanged}), skipping webhook DOWN notification for ${
-                monitor.name
-              }`
+            statusChanged = true
+            await formatAndNotify(
+              monitor,
+              false,
+              currentIncident.start[0],
+              currentTimeSecond,
+              status.err
             )
           }
 
           if (monitorStatusChanged) {
-            console.log('Calling config onStatusChange callback...')
             await workerConfig.callbacks?.onStatusChange?.(
               env,
               monitor,
@@ -180,7 +139,6 @@ const Worker = {
         }
 
         try {
-          console.log('Calling config onIncident callback...')
           await workerConfig.callbacks?.onIncident?.(
             env,
             monitor,
@@ -244,8 +202,6 @@ const Worker = {
       console.log('Updating state...')
       state.data.lastUpdate = currentTimeSecond
       await setToStore(env, 'state', state.getCompactedStateStr())
-    } else {
-      console.log('Skipping state update due to cooldown period.')
     }
   },
 }
@@ -260,7 +216,7 @@ export class RemoteChecker extends DurableObject {
   async getLocationAndStatus(
     monitor: MonitorTarget
   ): Promise<{ location: string; status: { ping: number; up: boolean; err: string } }> {
-    const colo = (await getWorkerLocation()) as string
+    const colo = await getWorkerLocation()
     console.log(`Running remote checker (DurableObject) at ${colo}...`)
     const status = await getStatus(monitor)
     return {

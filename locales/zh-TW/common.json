@@ -1,4 +1,11 @@
 {
+  "Stale data": "監控資料更新延遲",
+  "Incomplete data": "部分服務缺少監控資料",
+  "Refresh": "重新整理",
+  "Down": "離線",
+  "Search monitors": "搜尋服務",
+  "No matches": "沒有符合的服務",
+  "Successful checks": "近 12 小時成功檢查",
   "Incidents": "歷來事件",
   "No data yet": "沒有資料",
   "All systems not operational": "所有服務都已停止運作",

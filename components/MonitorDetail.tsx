@@ -1,9 +1,8 @@
-import { Text, Tooltip } from '@mantine/core'
+import { Group, Text, Tooltip, Badge, Box } from '@mantine/core'
 import { MonitorState, MonitorTarget } from '@/types/config'
 import { IconAlertCircle, IconAlertTriangle, IconCircleCheck } from '@tabler/icons-react'
 import DetailChart from './DetailChart'
 import DetailBar from './DetailBar'
-import { getColor } from '@/util/color'
 import { maintenances } from '@/uptime.config'
 import { useTranslation } from 'react-i18next'
 
@@ -16,7 +15,9 @@ export default function MonitorDetail({
 }) {
   const { t } = useTranslation('common')
 
-  if (!state.latency[monitor.id])
+  const points = state.latency[monitor.id]
+  const incidents = state.incident[monitor.id]
+  if (!points?.length || !incidents?.length)
     return (
       <>
         <Text mt="sm" fw={700}>
@@ -28,16 +29,17 @@ export default function MonitorDetail({
       </>
     )
 
-  let statusIcon =
-    state.incident[monitor.id].slice(-1)[0].end === null ? (
-      <IconAlertCircle
-        style={{ width: '1.25em', height: '1.25em', color: '#b91c1c', marginRight: '3px' }}
-      />
-    ) : (
-      <IconCircleCheck
-        style={{ width: '1.25em', height: '1.25em', color: '#059669', marginRight: '3px' }}
-      />
-    )
+  const last = incidents[incidents.length - 1]
+  const down = last.end === null
+  let statusIcon = down ? (
+    <IconAlertCircle
+      style={{ width: '1.25em', height: '1.25em', color: '#b91c1c', marginRight: '3px' }}
+    />
+  ) : (
+    <IconCircleCheck
+      style={{ width: '1.25em', height: '1.25em', color: '#059669', marginRight: '3px' }}
+    />
+  )
 
   // Hide real status icon if monitor is in maintenance
   const now = new Date()
@@ -56,17 +58,19 @@ export default function MonitorDetail({
       />
     )
 
-  let totalTime = Date.now() / 1000 - state.incident[monitor.id][0].start[0]
-  let downTime = 0
-  for (let incident of state.incident[monitor.id]) {
-    downTime += (incident.end ?? Date.now() / 1000) - incident.start[0]
-  }
-
-  const uptimePercent = (((totalTime - downTime) / totalTime) * 100).toPrecision(4)
-
+  const totalTime = state.lastUpdate - incidents[0].start[0]
+  const downTime = incidents.reduce(
+    (sum, incident) => sum + (incident.end ?? state.lastUpdate) - incident.start[0],
+    0
+  )
+  const uptimePercent = totalTime > 0 ? ((1 - downTime / totalTime) * 100).toFixed(2) : null
   // Conditionally render monitor name with or without hyperlink based on monitor.url presence
   const monitorNameElement = (
-    <Text mt="sm" fw={700} style={{ display: 'inline-flex', alignItems: 'center' }}>
+    <Text
+      fw={700}
+      size="lg"
+      style={{ overflowWrap: 'anywhere', display: 'inline-flex', alignItems: 'center' }}
+    >
       {monitor.statusPageLink ? (
         <a
           href={monitor.statusPageLink}
@@ -85,18 +89,32 @@ export default function MonitorDetail({
 
   return (
     <>
-      <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-        {monitor.tooltip ? (
-          <Tooltip label={monitor.tooltip}>{monitorNameElement}</Tooltip>
-        ) : (
-          monitorNameElement
-        )}
-
-        <Text mt="sm" fw={700} style={{ display: 'inline', color: getColor(uptimePercent, true) }}>
-          {t('Overall', { percent: uptimePercent })}
+      <Group justify="space-between" gap="xs" mt="xs">
+        <Group gap="xs">
+          {monitor.tooltip ? (
+            <Tooltip label={monitor.tooltip}>{monitorNameElement}</Tooltip>
+          ) : (
+            monitorNameElement
+          )}
+          <Badge
+            color={hasMaintenance ? 'orange' : down ? 'red' : 'teal'}
+            variant="light"
+            tt="none"
+          >
+            {hasMaintenance ? t('Scheduled Maintenance') : down ? t('Down') : t('Operational')}
+          </Badge>
+        </Group>
+        <Text size="sm" fw={600} style={{ fontVariantNumeric: 'tabular-nums' }}>
+          {uptimePercent ? t('Overall', { percent: uptimePercent }) : t('No Data')}
         </Text>
-      </div>
-
+      </Group>
+      {down && (
+        <Box mt="xs" style={{ overflowWrap: 'anywhere' }}>
+          <Text c="red" size="sm">
+            {new Date(last.start[0] * 1000).toLocaleString()} · {last.error[last.error.length - 1]}
+          </Text>
+        </Box>
+      )}
       <DetailBar monitor={monitor} state={state} />
       {!monitor.hideLatencyChart && <DetailChart monitor={monitor} state={state} />}
     </>

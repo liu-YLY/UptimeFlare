@@ -1,3 +1,4 @@
+import { Group, Text } from '@mantine/core'
 import { Line } from 'react-chartjs-2'
 import {
   Chart as ChartJS,
@@ -34,19 +35,25 @@ export default function DetailChart({
   state: MonitorState
 }) {
   const { t } = useTranslation('common')
-  const latencyData = state.latency[monitor.id].map((point) => ({
+  const points = state.latency[monitor.id]
+  const outages = state.incident[monitor.id].filter((i) => i.end === null || i.end > points[0].time)
+  const latencyData = points.map((point) => ({
     x: point.time * 1000,
-    y: point.ping,
+    y: outages.some((i) => i.start[0] <= point.time && (i.end === null || point.time < i.end))
+      ? null
+      : point.ping,
     loc: point.loc,
   }))
-
+  const samples = latencyData.flatMap((p) => (p.y === null ? [] : [p.y])).sort((a, b) => a - b)
+  const p95 = samples[Math.ceil(samples.length * 0.95) - 1]
+  const latest = latencyData[latencyData.length - 1]
   let data = {
     datasets: [
       {
         data: latencyData,
-        borderColor: 'rgb(112, 119, 140)',
+        borderColor: '#138a9b',
         borderWidth: 2,
-        radius: 0,
+        radius: samples.length === 1 ? 3 : 0,
         cubicInterpolationMode: 'monotone' as const,
         tension: 0.4,
       },
@@ -67,7 +74,7 @@ export default function DetailChart({
       tooltip: {
         callbacks: {
           label: (item: any) => {
-            if (item.parsed.y) {
+            if (item.parsed.y != null) {
               return `${item.parsed.y}ms (${codeToCountry(item.raw.loc)})`
             }
           },
@@ -76,13 +83,9 @@ export default function DetailChart({
       legend: {
         display: false,
       },
-      title: {
-        display: true,
-        text: t('Response times'),
-        align: 'start' as const,
-      },
     },
     scales: {
+      y: { beginAtZero: true, ticks: { maxTicksLimit: 4 } },
       x: {
         type: 'time' as const,
         ticks: {
@@ -95,8 +98,18 @@ export default function DetailChart({
   }
 
   return (
-    <div style={{ height: '150px' }}>
-      <Line options={options} data={data} />
-    </div>
+    <>
+      <Group justify="space-between" mt="md" gap="xs">
+        <Text size="sm" fw={600}>
+          {t('Response times')} · {latest.y ?? '—'}
+        </Text>
+        <Text size="xs" c="dimmed">
+          {t('Successful checks')} · P95 {p95 === undefined ? '—' : p95 + ' ms'}
+        </Text>
+      </Group>
+      <div style={{ height: '128px', marginTop: 8 }}>
+        <Line options={options} data={data} />
+      </div>
+    </>
   )
 }

@@ -2,31 +2,26 @@ import { MonitorTarget, WebhookConfig } from '../../types/config'
 import { maintenances, workerConfig } from '../../uptime.config'
 
 async function getWorkerLocation() {
-  const res = await fetch('https://cloudflare.com/cdn-cgi/trace')
-  const text = await res.text()
-
-  const colo = /^colo=(.*)$/m.exec(text)?.[1]
-  return colo
+  try {
+    const res = await fetchTimeout('https://cloudflare.com/cdn-cgi/trace', 3000)
+    return /^colo=(.*)$/m.exec(await res.text())?.[1] || 'ERROR'
+  } catch {
+    // A missing colo must not stop this minute's checks.
+    return 'ERROR'
+  }
 }
 
-const fetchTimeout = (
-  url: string,
-  ms: number,
-  { signal, ...options }: RequestInit<RequestInitCfProperties> | undefined = {}
-): Promise<Response> => {
-  const controller = new AbortController()
-  const promise = fetch(url, { signal: controller.signal, ...options })
-  if (signal) signal.addEventListener('abort', () => controller.abort())
-  const timeout = setTimeout(() => controller.abort(), ms)
-  return promise.finally(() => clearTimeout(timeout))
+function fetchTimeout(url: string, ms: number, options: RequestInit<RequestInitCfProperties> = {}) {
+  // Keep the deadline active while the caller reads a keyword or parses JSON.
+  return fetch(url, { ...options, signal: AbortSignal.timeout(ms) })
 }
 
-function withTimeout<T>(millis: number, promise: Promise<T>): Promise<T> {
-  const timeout = new Promise<T>((resolve, reject) =>
-    setTimeout(() => reject(new Error(`Promise timed out after ${millis}ms`)), millis)
-  )
-
-  return Promise.race([promise, timeout])
+async function withTimeout<T>(millis: number, promise: Promise<T>): Promise<T> {
+  let timer: ReturnType<typeof setTimeout>
+  const timeout = new Promise<T>((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`Promise timed out after ${millis}ms`)), millis)
+  })
+  return Promise.race([promise, timeout]).finally(() => clearTimeout(timer))
 }
 
 function formatStatusChangeNotification(
@@ -87,9 +82,6 @@ async function webhookNotify(webhook: WebhookConfig, message: string) {
     return
   }
 
-  console.log(
-    'Sending webhook notification: ' + JSON.stringify(message) + ' to webhook ' + webhook.url
-  )
   try {
     let url = webhook.url
     let method = webhook.method
@@ -127,22 +119,12 @@ async function webhookNotify(webhook: WebhookConfig, message: string) {
         throw 'Unrecognized payload type: ' + webhook.payloadType
     }
 
-    console.log(
-      `Webhook finalized parameters: ${method} ${url}, headers ${JSON.stringify(
-        Object.fromEntries(headers.entries())
-      )}, body ${JSON.stringify(body)}`
-    )
     const resp = await fetchTimeout(url, webhook.timeout ?? 5000, { method, headers, body })
 
-    if (!resp.ok) {
-      console.log(
-        'Error calling webhook server, code: ' + resp.status + ', response: ' + (await resp.text())
-      )
-    } else {
-      console.log('Webhook notification sent successfully, code: ' + resp.status)
-    }
-  } catch (e) {
-    console.log('Error calling webhook server: ' + e)
+    console.log('Webhook response status:', resp.status)
+    await resp.body?.cancel()
+  } catch {
+    console.log('Webhook delivery failed')
   }
 }
 

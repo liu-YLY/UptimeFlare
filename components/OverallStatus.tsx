@@ -1,26 +1,24 @@
 import { MaintenanceConfig, MonitorTarget } from '@/types/config'
-import { Center, Container, Title, Collapse, Button, Box } from '@mantine/core'
-import { IconCircleCheck, IconAlertCircle, IconPlus, IconMinus } from '@tabler/icons-react'
+import { Container, Title, Collapse, Button, Group, Text, ThemeIcon } from '@mantine/core'
+import {
+  IconCircleCheck,
+  IconAlertCircle,
+  IconClockExclamation,
+  IconRefresh,
+} from '@tabler/icons-react'
+import { useRouter } from 'next/router'
 import { useEffect, useState } from 'react'
 import MaintenanceAlert from './MaintenanceAlert'
 import { pageConfig } from '@/uptime.config'
 import { useTranslation } from 'react-i18next'
 
-function useWindowVisibility() {
-  const [isVisible, setIsVisible] = useState(true)
-  useEffect(() => {
-    const handleVisibilityChange = () => setIsVisible(document.visibilityState === 'visible')
-    document.addEventListener('visibilitychange', handleVisibilityChange)
-    return () => document.removeEventListener('visibilitychange', handleVisibilityChange)
-  }, [])
-  return isVisible
-}
-
 export default function OverallStatus({
   state,
+  staleAfter,
   maintenances,
   monitors,
 }: {
+  staleAfter: number
   state: { overallUp: number; overallDown: number; lastUpdate: number }
   maintenances: MaintenanceConfig[]
   monitors: MonitorTarget[]
@@ -29,37 +27,38 @@ export default function OverallStatus({
   let group = pageConfig.group
   let groupedMonitor = (group && Object.keys(group).length > 0) || false
 
-  let statusString = ''
-  let icon = <IconAlertCircle style={{ width: 64, height: 64, color: '#b91c1c' }} />
-  if (state.overallUp === 0 && state.overallDown === 0) {
-    statusString = t('No data yet')
-  } else if (state.overallUp === 0) {
-    statusString = t('All systems not operational')
-  } else if (state.overallDown === 0) {
-    statusString = t('All systems operational')
-    icon = <IconCircleCheck style={{ width: 64, height: 64, color: '#059669' }} />
-  } else {
-    statusString = t('Some systems not operational', {
-      down: state.overallDown,
-      total: state.overallUp + state.overallDown,
-    })
-  }
-
-  const [openTime] = useState(Math.round(Date.now() / 1000))
-  const [currentTime, setCurrentTime] = useState(Math.round(Date.now() / 1000))
-  const isWindowVisible = useWindowVisibility()
+  const router = useRouter()
+  const [currentTime, setCurrentTime] = useState(() => Math.floor(Date.now() / 1000))
   const [expandUpcoming, setExpandUpcoming] = useState(false)
+  const age = Math.max(0, currentTime - state.lastUpdate)
+  const stale = age > staleAfter
+  const total = state.overallUp + state.overallDown
+  const partial = total !== monitors.length
+  const color = stale || partial || !total ? 'orange' : state.overallDown ? 'red' : 'teal'
+  const Icon = stale ? IconClockExclamation : color === 'teal' ? IconCircleCheck : IconAlertCircle
+  let statusString = t('All systems operational')
+  if (stale) statusString = t('Stale data')
+  else if (!total) statusString = t('No data yet')
+  else if (partial) statusString = t('Incomplete data')
+  else if (!state.overallUp) statusString = t('All systems not operational')
+  else if (state.overallDown)
+    statusString = t('Some systems not operational', { down: state.overallDown, total })
 
   useEffect(() => {
-    const interval = setInterval(() => {
-      if (!isWindowVisible) return
-      if (currentTime - state.lastUpdate > 300 && currentTime - openTime > 30) {
-        window.location.reload()
-      }
-      setCurrentTime(Math.round(Date.now() / 1000))
-    }, 1000)
-    return () => clearInterval(interval)
-  })
+    const tick = () => {
+      if (!document.hidden) setCurrentTime(Math.floor(Date.now() / 1000))
+    }
+    const interval = setInterval(tick, 1000)
+    const refresh = setInterval(() => {
+      if (!document.hidden) void router.replace(router.asPath, undefined, { scroll: false })
+    }, 60000)
+    document.addEventListener('visibilitychange', tick)
+    return () => {
+      clearInterval(interval)
+      clearInterval(refresh)
+      document.removeEventListener('visibilitychange', tick)
+    }
+  }, [router])
 
   const now = new Date()
 
@@ -87,28 +86,50 @@ export default function OverallStatus({
 
   return (
     <Container size="md" mt="xl">
-      <Center>{icon}</Center>
-      <Title mt="sm" style={{ textAlign: 'center' }} order={1}>
-        {statusString}
-      </Title>
-      <Title mt="sm" style={{ textAlign: 'center', color: '#70778c' }} order={5}>
-        {t('Last updated on', {
-          date: new Date(state.lastUpdate * 1000).toLocaleString(),
-          seconds: currentTime - state.lastUpdate,
-        })}
-      </Title>
-
+      <Group justify="space-between" gap="sm" py="sm">
+        <Group wrap="nowrap" gap="md">
+          <ThemeIcon size={48} radius="xl" color={color} variant="light">
+            <Icon size={30} />
+          </ThemeIcon>
+          <div>
+            <Title order={1} size="clamp(21px, 4vw, 30px)" lh={1.25}>
+              {statusString}
+            </Title>
+            <Text size="sm" c="dimmed" mt={5}>
+              {t('Last updated on', {
+                date: new Date(state.lastUpdate * 1000).toLocaleString(),
+                seconds: age,
+              })}
+            </Text>
+          </div>
+        </Group>
+        <Button
+          variant="default"
+          radius="md"
+          leftSection={<IconRefresh size={16} />}
+          onClick={() => router.replace(router.asPath, undefined, { scroll: false })}
+        >
+          {t('Refresh')}
+        </Button>
+      </Group>
       {/* Upcoming Maintenance */}
       {upcomingMaintenances.length > 0 && (
         <>
           <Title mt="4px" style={{ textAlign: 'center', color: '#70778c' }} order={5}>
             {t('upcoming maintenance', { count: upcomingMaintenances.length })}{' '}
-            <span
-              style={{ textDecoration: 'underline', cursor: 'pointer' }}
+            <button
+              aria-expanded={expandUpcoming}
+              style={{
+                background: 'none',
+                border: 0,
+                color: 'inherit',
+                textDecoration: 'underline',
+                cursor: 'pointer',
+              }}
               onClick={() => setExpandUpcoming(!expandUpcoming)}
             >
               {expandUpcoming ? t('Hide') : t('Show')}
-            </span>
+            </button>
           </Title>
 
           <Collapse in={expandUpcoming}>

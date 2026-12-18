@@ -1,4 +1,11 @@
 {
+  "Stale data": "Mise à jour en retard",
+  "Incomplete data": "Données incomplètes",
+  "Refresh": "Actualiser",
+  "Down": "En panne",
+  "Search monitors": "Rechercher un service",
+  "No matches": "Aucun service trouvé",
+  "Successful checks": "Contrôles réussis · 12 h",
   "Incidents": "Incidents",
   "No data yet": "Aucune donnée pour le moment",
   "All systems not operational": "Aucun système n'est opérationnel",

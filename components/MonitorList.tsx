@@ -1,34 +1,19 @@
 import { MonitorState, MonitorTarget } from '@/types/config'
-import { Accordion, Card, Center, Text } from '@mantine/core'
+import {
+  Accordion,
+  Container,
+  Group,
+  Paper,
+  Text,
+  TextInput,
+  SegmentedControl,
+  Stack,
+} from '@mantine/core'
+import { IconSearch } from '@tabler/icons-react'
 import MonitorDetail from './MonitorDetail'
 import { pageConfig } from '@/uptime.config'
 import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-
-function countDownCount(state: MonitorState, ids: string[]) {
-  let downCount = 0
-  for (let id of ids) {
-    if (state.incident[id] === undefined || state.incident[id].length === 0) {
-      continue
-    }
-
-    if (state.incident[id].slice(-1)[0].end === null) {
-      downCount++
-    }
-  }
-  return downCount
-}
-
-function getStatusTextColor(state: MonitorState, ids: string[]) {
-  let downCount = countDownCount(state, ids)
-  if (downCount === 0) {
-    return '#059669'
-  } else if (downCount === ids.length) {
-    return '#df484a'
-  } else {
-    return '#f29030'
-  }
-}
 
 export default function MonitorList({
   monitors,
@@ -38,96 +23,103 @@ export default function MonitorList({
   state: MonitorState
 }) {
   const { t } = useTranslation('common')
-  const group = pageConfig.group
-  const groupedMonitor = group && Object.keys(group).length > 0
-  let content
-
-  // Load expanded groups from localStorage
-  const savedExpandedGroups = localStorage.getItem('expandedGroups')
-  const expandedInitial = savedExpandedGroups
-    ? JSON.parse(savedExpandedGroups)
-    : Object.keys(group || {})
-  const [expandedGroups, setExpandedGroups] = useState<string[]>(expandedInitial)
+  const group = pageConfig.group ?? {}
+  const groups = Object.keys(group)
+  const [expanded, setExpanded] = useState<string[]>(() => {
+    const saved = localStorage.getItem('expandedGroups')
+    return saved ? JSON.parse(saved) : groups
+  })
   useEffect(() => {
-    localStorage.setItem('expandedGroups', JSON.stringify(expandedGroups))
-  }, [expandedGroups])
+    localStorage.setItem('expandedGroups', JSON.stringify(expanded))
+  }, [expanded])
 
-  if (groupedMonitor) {
-    // Grouped monitors
-    content = (
-      <Accordion
-        multiple
-        defaultValue={Object.keys(group)}
-        variant="contained"
-        value={expandedGroups}
-        onChange={(values) => setExpandedGroups(values)}
-      >
-        {Object.keys(group).map((groupName) => (
-          <Accordion.Item key={groupName} value={groupName}>
-            <Accordion.Control>
-              <div
-                style={{
-                  display: 'flex',
-                  justifyContent: 'space-between',
-                  width: '100%',
-                  alignItems: 'center',
-                }}
-              >
-                <div>{groupName}</div>
-                <Text
-                  fw={500}
-                  style={{
-                    display: 'inline',
-                    paddingRight: '5px',
-                    color: getStatusTextColor(state, group[groupName]),
-                  }}
-                >
-                  {group[groupName].length - countDownCount(state, group[groupName])}/
-                  {group[groupName].length} {t('Operational')}
-                </Text>
-              </div>
-            </Accordion.Control>
-            <Accordion.Panel>
-              {monitors
-                .filter((monitor) => group[groupName].includes(monitor.id))
-                .sort((a, b) => group[groupName].indexOf(a.id) - group[groupName].indexOf(b.id))
-                .map((monitor) => (
-                  <div key={monitor.id}>
-                    <Card.Section ml="xs" mr="xs">
-                      <MonitorDetail monitor={monitor} state={state} />
-                    </Card.Section>
-                  </div>
-                ))}
-            </Accordion.Panel>
-          </Accordion.Item>
-        ))}
-      </Accordion>
-    )
-  } else {
-    // Ungrouped monitors
-    content = monitors.map((monitor) => (
-      <div key={monitor.id}>
-        <Card.Section ml="xs" mr="xs">
-          <MonitorDetail monitor={monitor} state={state} />
-        </Card.Section>
-      </div>
-    ))
-  }
+  const [query, setQuery] = useState('')
+  const [filter, setFilter] = useState('all')
+  const down = (id: string) => state.incident[id]?.slice(-1)[0]?.end === null
+  const up = (id: string) =>
+    !!state.latency[id]?.length && !!state.incident[id]?.length && !down(id)
+  const term = query.trim().toLowerCase()
+  const filtering = !!term || filter !== 'all'
+  const visible = monitors.filter(
+    (m) =>
+      m.name.toLowerCase().includes(term) &&
+      (filter === 'all' || (filter === 'up' ? up(m.id) : down(m.id)))
+  )
+  const byId = new Map(visible.map((m) => [m.id, m]))
+  const sections = groups
+    .map((name) => ({
+      name,
+      items: group[name].map((id) => byId.get(id)).filter((m): m is MonitorTarget => !!m),
+    }))
+    .filter((section) => section.items.length)
+  const details = (items: MonitorTarget[]) =>
+    items.map((m) => <MonitorDetail key={m.id} monitor={m} state={state} />)
+  const hasResults = groups.length ? sections.length : visible.length
 
   return (
-    <Center>
-      <Card
-        shadow="sm"
-        padding="lg"
-        radius="md"
-        ml="md"
-        mr="md"
-        mt="xl"
-        withBorder={!groupedMonitor}
-        style={{ width: groupedMonitor ? '897px' : '865px' }}
-      >
-        {content}
-      </Card>
-    </Center>
+    <Container size="md" mt="lg">
+      <Group justify="space-between" gap="sm" mb="md">
+        <SegmentedControl
+          size="sm"
+          radius="md"
+          value={filter}
+          onChange={setFilter}
+          data={[
+            { label: t('All') + ' ' + monitors.length, value: 'all' },
+            {
+              label: t('Operational') + ' ' + monitors.filter((m) => up(m.id)).length,
+              value: 'up',
+            },
+            { label: t('Down') + ' ' + monitors.filter((m) => down(m.id)).length, value: 'down' },
+          ]}
+        />
+        <TextInput
+          radius="md"
+          style={{ flex: '1 1 180px', maxWidth: '100%' }}
+          leftSection={<IconSearch size={17} />}
+          aria-label={t('Search monitors')}
+          placeholder={t('Search monitors')}
+          value={query}
+          onChange={(event) => setQuery(event.currentTarget.value)}
+        />
+      </Group>
+      {!hasResults ? (
+        <Text ta="center" py="xl" c="dimmed">
+          {t('No matches')}
+        </Text>
+      ) : groups.length ? (
+        <Accordion
+          multiple
+          variant="separated"
+          radius="md"
+          key={filtering ? filter + term : 'groups'}
+          value={filtering ? undefined : expanded}
+          defaultValue={filtering ? sections.map((s) => s.name) : undefined}
+          onChange={filtering ? undefined : setExpanded}
+        >
+          {sections.map(({ name, items }) => (
+            <Accordion.Item key={name} value={name}>
+              <Accordion.Control>
+                <Group justify="space-between" mr="xs">
+                  <Text fw={600}>{name}</Text>
+                  <Text size="sm" c={items.every((m) => up(m.id)) ? 'teal' : 'orange'}>
+                    {items.filter((m) => up(m.id)).length}/{items.length} {t('Operational')}
+                  </Text>
+                </Group>
+              </Accordion.Control>
+              <Accordion.Panel>{details(items)}</Accordion.Panel>
+            </Accordion.Item>
+          ))}
+        </Accordion>
+      ) : (
+        <Stack gap="md">
+          {visible.map((m) => (
+            <Paper withBorder radius="md" p="md" key={m.id}>
+              <MonitorDetail monitor={m} state={state} />
+            </Paper>
+          ))}
+        </Stack>
+      )}
+    </Container>
   )
 }
