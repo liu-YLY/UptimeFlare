@@ -23,15 +23,24 @@ export default async function handler(req: NextRequest): Promise<Response> {
     })
   }
 
-  let monitors: any = {}
+  const monitors: Record<string, unknown> = {}
+  let up = 0,
+    down = 0,
+    unknown = 0
 
   for (let monitor of workerConfig.monitors) {
+    if (!compactedState.incidentLen(monitor.id) || !compactedState.latencyLen(monitor.id)) {
+      unknown++
+      monitors[monitor.id] = { up: null, latency: null, location: null, message: 'No data' }
+      continue
+    }
     const lastIncident = compactedState.getIncident(
       monitor.id,
       compactedState.incidentLen(monitor.id) - 1
     )
 
     const isUp = lastIncident?.end !== null
+    isUp ? up++ : down++
     const latency = compactedState.getLastLatency(monitor.id)
     monitors[monitor.id] = {
       up: isUp,
@@ -42,8 +51,9 @@ export default async function handler(req: NextRequest): Promise<Response> {
   }
 
   let ret = {
-    up: compactedState.data.overallUp,
-    down: compactedState.data.overallDown,
+    up,
+    down,
+    unknown,
     updatedAt: compactedState.data.lastUpdate,
     monitors,
     maintenances,

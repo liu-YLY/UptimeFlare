@@ -45,11 +45,6 @@ async function httpResponseBasicCheck(
 
     // MUST contain responseKeyword
     if (monitor.responseKeyword && !responseBody.includes(monitor.responseKeyword)) {
-      console.log(
-        `${monitor.name} expected keyword ${
-          monitor.responseKeyword
-        }, not found in response (truncated to 100 chars): ${responseBody.slice(0, 100)}`
-      )
       return "HTTP response doesn't contain the configured keyword"
     }
 
@@ -58,11 +53,6 @@ async function httpResponseBasicCheck(
       monitor.responseForbiddenKeyword &&
       responseBody.includes(monitor.responseForbiddenKeyword)
     ) {
-      console.log(
-        `${monitor.name} forbidden keyword ${
-          monitor.responseForbiddenKeyword
-        }, found in response (truncated to 100 chars): ${responseBody.slice(0, 100)}`
-      )
       return 'HTTP response contains the configured forbidden keyword'
     }
   }
@@ -150,7 +140,6 @@ export async function getStatusWithGlobalPing(
     }
 
     const startTime = Date.now()
-    console.log(`Requesting the Global Ping API, payload: ${JSON.stringify(globalPingRequest)}`)
     const measurement = await fetchTimeout('https://api.globalping.io/v1/measurements', 5000, {
       method: 'POST',
       headers: {
@@ -189,12 +178,6 @@ export async function getStatusWithGlobalPing(
 
       await new Promise((resolve) => setTimeout(resolve, 1000))
     }
-
-    console.log(
-      `Measurement ${measurementId} finished with response: ${JSON.stringify(
-        measurementResult
-      )}, time elapsed: ${Date.now() - pollStart}ms`
-    )
 
     if (
       measurementResult.status !== 'finished' ||
@@ -286,10 +269,11 @@ export async function getStatus(
       const socket = connect({ hostname: parsed.hostname, port: Number(parsed.port) })
 
       // Now we have an `opened` promise!
-      await withTimeout(monitor.timeout || 10000, socket.opened)
-      await socket.close()
-
-      console.log(`${monitor.name} connected to ${monitor.target}`)
+      try {
+        await withTimeout(monitor.timeout || 10000, socket.opened)
+      } finally {
+        await socket.close().catch(() => {})
+      }
 
       status.ping = Date.now() - startTime
       status.up = true
@@ -321,7 +305,6 @@ export async function getStatus(
         },
       })
 
-      console.log(`${monitor.name} responded with ${response.status}`)
       status.ping = Date.now() - startTime
 
       const err = await httpResponseBasicCheck(
@@ -340,7 +323,7 @@ export async function getStatus(
       status.err = err ?? ''
     } catch (e: any) {
       console.log(`${monitor.name} errored with ${e.name}: ${e.message}`)
-      if (e.name === 'AbortError') {
+      if (e.name === 'AbortError' || e.name === 'TimeoutError') {
         status.ping = monitor.timeout || 10000
         status.up = false
         status.err = `Timeout after ${status.ping}ms`
@@ -361,7 +344,6 @@ export async function doMonitor(monitor: MonitorTarget, defaultLocation: string,
   if (monitor.checkProxy) {
     // Initiate a check using proxy (Geo-specific monitoring)
     try {
-      console.log(`[${monitor.id}] Calling check proxy: ${monitor.checkProxy}`)
       let resp
       if (monitor.checkProxy.startsWith('worker://')) {
         const doLoc = monitor.checkProxy.replace('worker://', '')
@@ -380,17 +362,20 @@ export async function doMonitor(monitor: MonitorTarget, defaultLocation: string,
         resp = await getStatusWithGlobalPing(monitor)
       } else {
         resp = await (
-          await fetch(monitor.checkProxy, {
+          await fetchTimeout(monitor.checkProxy, (monitor.timeout || 10000) + 2000, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify(monitor),
           })
         ).json<{ location: string; status: { ping: number; up: boolean; err: string } }>()
       }
+      if (typeof resp.status?.up !== 'boolean' || !Number.isFinite(resp.status.ping)) {
+        throw new Error('Invalid check proxy response')
+      }
       checkLocation = resp.location
       status = resp.status
     } catch (err) {
-      console.log(`[${monitor.id}] Error calling proxy: ${err}`)
+      console.log(`[${monitor.id}] Error calling proxy`)
       if (monitor.checkProxyFallback) {
         console.log('Falling back to local check...')
         status = await getStatus(monitor)
@@ -404,7 +389,9 @@ export async function doMonitor(monitor: MonitorTarget, defaultLocation: string,
     status = await getStatus(monitor)
   }
 
-  console.log(`[${monitor.id}] Check result from ${checkLocation}: up=${status.up}, ping=${status.ping}, err=${status.err}`)
+  console.log(
+    `[${monitor.id}] Check result from ${checkLocation}: up=${status.up}, ping=${status.ping}`
+  )
 
   return {
     location: checkLocation,

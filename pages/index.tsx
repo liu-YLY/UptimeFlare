@@ -1,6 +1,5 @@
 import Head from 'next/head'
 
-import { Inter } from 'next/font/google'
 import { MonitorTarget } from '@/types/config'
 import { maintenances, pageConfig } from '@/uptime.config'
 import OverallStatus from '@/components/OverallStatus'
@@ -13,19 +12,31 @@ import { useTranslation } from 'react-i18next'
 import { CompactedMonitorStateWrapper, getFromStore } from '@/worker/src/store'
 
 export const runtime = 'experimental-edge'
-const inter = Inter({ subsets: ['latin'] })
 
 export default function Home({
   compactedStateStr,
+  staleAfter,
   monitors,
 }: {
+  staleAfter: number
   compactedStateStr: string
   monitors: MonitorTarget[]
   tooltip?: string
   statusPageLink?: string
 }) {
   const { t } = useTranslation('common')
-  let state = new CompactedMonitorStateWrapper(compactedStateStr).uncompact()
+  const state = new CompactedMonitorStateWrapper(compactedStateStr).uncompact()
+
+  // The configuration may change between two Worker writes.
+  const checked = monitors.filter(
+    (m) => state.latency[m.id]?.length && state.incident[m.id]?.length
+  )
+  const overallDown = checked.filter((m) => state.incident[m.id].slice(-1)[0].end === null).length
+  const summary = {
+    lastUpdate: state.lastUpdate,
+    overallUp: checked.length - overallDown,
+    overallDown,
+  }
 
   // Specify monitorId in URL hash to view a specific monitor (can be used in iframe)
   const monitorId = window.location.hash.substring(1)
@@ -48,7 +59,7 @@ export default function Home({
         <link rel="icon" href={pageConfig.favicon ?? '/favicon.png'} />
       </Head>
 
-      <main className={inter.className}>
+      <main>
         <Header />
 
         {state.lastUpdate === 0 ? (
@@ -57,7 +68,12 @@ export default function Home({
           </Center>
         ) : (
           <div>
-            <OverallStatus state={state} monitors={monitors} maintenances={maintenances} />
+            <OverallStatus
+              staleAfter={staleAfter}
+              state={summary}
+              monitors={monitors}
+              maintenances={maintenances}
+            />
             <MonitorList monitors={monitors} state={state} />
           </div>
         )}
@@ -87,5 +103,6 @@ export async function getServerSideProps() {
     }
   })
 
-  return { props: { compactedStateStr, monitors } }
+  const staleAfter = ((workerConfig.kvWriteCooldownMinutes ?? 3) + 2) * 60
+  return { props: { compactedStateStr, monitors, staleAfter } }
 }

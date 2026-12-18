@@ -1,4 +1,11 @@
 {
+  "Stale data": "Updates delayed",
+  "Incomplete data": "Some checks are missing",
+  "Refresh": "Refresh",
+  "Down": "Down",
+  "Search monitors": "Search services",
+  "No matches": "No matching services",
+  "Successful checks": "Successful checks · 12h",
   "Incidents": "Incidents",
   "No data yet": "No data yet",
   "All systems not operational": "All systems not operational",

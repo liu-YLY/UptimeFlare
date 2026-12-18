@@ -1,4 +1,11 @@
 {
+  "Stale data": "监控数据更新延迟",
+  "Incomplete data": "部分服务暂无监控数据",
+  "Refresh": "刷新",
+  "Down": "离线",
+  "Search monitors": "搜索服务",
+  "No matches": "没有匹配的服务",
+  "Successful checks": "近 12 小时成功探测",
   "Incidents": "历史故障",
   "No data yet": "暂无数据",
   "All systems not operational": "系统均离线",

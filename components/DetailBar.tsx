@@ -1,6 +1,5 @@
 import { MonitorState, MonitorTarget } from '@/types/config'
-import { getColor } from '@/util/color'
-import { Box, Tooltip, Modal } from '@mantine/core'
+import { Box, Tooltip, Modal, Group, Text } from '@mantine/core'
 import { useResizeObserver } from '@mantine/hooks'
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -26,15 +25,22 @@ export default function DetailBar({
 
   const uptimePercentBars = []
 
-  const currentTime = Math.round(Date.now() / 1000)
+  const currentTime = state.lastUpdate
   const montiorStartTime = state.incident[monitor.id][0].start[0]
 
-  const todayStart = new Date()
+  const todayStart = new Date(currentTime * 1000)
   todayStart.setHours(0, 0, 0, 0)
 
-  for (let i = 89; i >= 0; i--) {
-    const dayStart = Math.round(todayStart.getTime() / 1000) - i * 86400
-    const dayEnd = dayStart + 86400
+  const days = Math.max(1, Math.min(90, Math.floor(barRect.width / 8)))
+  function day(offset: number) {
+    const date = new Date(todayStart)
+    date.setDate(date.getDate() - offset)
+    return date
+  }
+
+  for (let i = days - 1; i >= 0; i--) {
+    const dayStart = day(i).getTime() / 1000
+    const dayEnd = day(i - 1).getTime() / 1000
 
     const dayMonitorTime = overlapLen(dayStart, dayEnd, montiorStartTime, currentTime)
     let dayDownTime = 0
@@ -78,7 +84,7 @@ export default function DetailBar({
       <Tooltip
         multiline
         key={i}
-        events={{ hover: true, focus: false, touch: true }}
+        events={{ hover: true, focus: true, touch: true }}
         label={
           Number.isNaN(Number(dayPercent)) ? (
             t('No Data')
@@ -101,11 +107,28 @@ export default function DetailBar({
           )
         }
       >
-        <div
+        <button
+          type="button"
+          aria-disabled={!dayDownTime}
+          tabIndex={dayDownTime ? 0 : -1}
+          aria-label={
+            new Date(dayStart * 1000).toLocaleDateString() +
+            ' ' +
+            (Number.isNaN(Number(dayPercent)) ? t('No Data') : dayPercent + '%')
+          }
           style={{
+            padding: 0,
+            border: 0,
             height: '20px',
-            width: '7px',
-            background: getColor(dayPercent, false),
+            flex: '1 1 0',
+            cursor: dayDownTime > 0 ? 'pointer' : 'default',
+            background: !dayMonitorTime
+              ? 'var(--mantine-color-default-border)'
+              : dayDownTime === 0
+              ? '#20ad91'
+              : Number(dayPercent) >= 95
+              ? '#eaa23c'
+              : '#e05959',
             borderRadius: '2px',
             marginLeft: '1px',
             marginRight: '1px',
@@ -150,11 +173,14 @@ export default function DetailBar({
           marginTop: '10px',
           marginBottom: '5px',
         }}
-        visibleFrom="540"
         ref={barRef}
       >
-        {uptimePercentBars.slice(Math.floor(Math.max(9 * 90 - barRect.width, 0) / 9), 90)}
+        {uptimePercentBars}
       </Box>
+      <Group justify="space-between" c="dimmed">
+        <Text size="xs">{day(days - 1).toLocaleDateString()}</Text>
+        <Text size="xs">{todayStart.toLocaleDateString()}</Text>
+      </Group>
     </>
   )
 }
